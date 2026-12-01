@@ -16,4 +16,6 @@
 3. Authentication > URL Configuration 에서 **Site URL**을 `https://heejinki.github.io/my-car-care/` 로 바꾸고, 로컬에서도 쓰려면 Redirect URLs 에 로컬 주소를 추가합니다.
 4. Project Settings > API 의 **Project URL** 과 **anon public key**를 `index.html` 상단 `window.CARLOG_CONFIG` 에 넣습니다. anon key는 공개용 키라 저장소에 올려도 됩니다 (데이터는 RLS로 보호).
 5. 앱의 설정 > 서버 저장에서 이메일로 로그인합니다. 이 기기 기록이 있고 서버가 비어 있으면 자동으로 올라갑니다. 기존 JSON 백업은 로그인 후 **JSON 불러오기**로 올리면 됩니다.
-6. (선택) 첫 로그인 후 Authentication > Providers > Email 에서 새 가입을 막아 두면 본인만 쓸 수 있습니다.
+6. 여러 사람이 함께 쓸 수 있습니다. 로그인한 계정마다 기록이 따로 저장되고, 다른 사람의 기록은 볼 수 없습니다(RLS). 같은 기기에서 로그아웃하면 그 기기의 기록 사본도 지워집니다.
+   - 혼자만 쓰려면 Authentication > Sign In / Providers > Email 에서 새 가입을 끄면 됩니다.
+   - Supabase 기본 메일 발송은 시간당 몇 통으로 제한됩니다. 사용자가 많아지면 Authentication > Emails > SMTP Settings 에서 Resend 같은 메일 서비스를 연결하세요.

@@ -1160,7 +1160,13 @@ html[data-theme="dark"] .toast{background:#e9eef7;color:#0b1523;}
       var u = (session && session.user) || null;
       var prev = sync.user ? sync.user.id : null;
       sync.user = u;
-      if (!u) { sync.remoteAt = null; setSyncStatus('signedout'); return; }
+      if (!u) {
+        sync.remoteAt = null;
+        // 다른 사람이 이 기기를 쓸 수 있으니, 로그아웃되면 이전 계정 기록을 화면·캐시에서 지워요
+        if (lsGet(SYNC_USER_KEY) && (prev || !isDirty())) clearLocalData();
+        setSyncStatus('signedout');
+        return;
+      }
       // supabase 호출은 콜백 밖에서 해야 교착이 안 생겨요
       if (prev !== u.id) setTimeout(function () { pullRemote(false); }, 0);
       else refreshSyncUI();
@@ -1169,6 +1175,17 @@ html[data-theme="dark"] .toast{background:#e9eef7;color:#0b1523;}
     document.addEventListener('visibilitychange', function () {
       if (document.visibilityState === 'visible' && sync.user && !isDirty() && !sync.pushing) pullRemote(true);
     });
+  }
+
+  function clearLocalData() {
+    var th = state.theme;
+    state = blankState();
+    state.theme = th;
+    writeLocal();
+    lsSet(SYNC_USER_KEY, null);
+    setDirty(false);
+    applyTheme();
+    renderAll();
   }
 
   function adoptRemote(row) {
@@ -1189,7 +1206,10 @@ html[data-theme="dark"] .toast{background:#e9eef7;color:#0b1523;}
       if (res.error) throw res.error;
       if (!sync.user || sync.user.id !== uid) return;
       var row = res.data;
-      var ownCache = lsGet(SYNC_USER_KEY) === uid;
+      var cacheOwner = lsGet(SYNC_USER_KEY);
+      var ownCache = cacheOwner === uid;
+      // 다른 계정의 기록이 남아 있으면 절대 이 계정으로 올리지 않아요
+      if (cacheOwner && !ownCache) clearLocalData();
       var localHasData = hasAnyData() && !state.sample;
 
       // 이 계정으로 수정했지만 아직 못 올린 변경이 있으면 이 기기 기록이 최신
@@ -1282,12 +1302,13 @@ html[data-theme="dark"] .toast{background:#e9eef7;color:#0b1523;}
   function signOut() {
     if (!sb) return;
     var go = function () {
+      closeSheet();
       sb.auth.signOut().then(function () { toast('로그아웃했어요'); });
     };
     if (isDirty()) {
       openConfirm({
         title: '아직 서버에 못 올린 변경이 있어요',
-        text: '지금 로그아웃하면 이 변경은 이 기기에만 남아요. 그래도 로그아웃할까요?',
+        text: '지금 로그아웃하면 서버에 아직 저장되지 않은 변경은 사라져요. 그래도 로그아웃할까요?',
         okLabel: '로그아웃', danger: true, onConfirm: go
       });
     } else go();
@@ -1321,7 +1342,7 @@ html[data-theme="dark"] .toast{background:#e9eef7;color:#0b1523;}
         '<div class="set-desc" id="syncStatusText">' + esc(SYNC_LABEL[sync.status] || '') + '</div></div>' +
         '<button class="btn btn-soft btn-sm" data-action="sync-now">동기화</button></div>' +
         '<div class="set-row"><span class="set-ico">' + ICON.refresh + '</span>' +
-        '<div class="set-main"><div class="set-title">로그아웃</div><div class="set-desc">이 기기의 서버 연결을 끊어요. 서버 기록은 그대로 남아요.</div></div>' +
+        '<div class="set-main"><div class="set-title">로그아웃</div><div class="set-desc">이 기기에서 내 기록을 지우고 로그아웃해요. 서버 기록은 그대로 남아요.</div></div>' +
         '<button class="btn btn-soft btn-sm" data-action="sync-logout">로그아웃</button></div>';
     }
     return h + '</div>';
