@@ -3,7 +3,17 @@
 차량 소모품 교체 내역, 주유·실연비, 다음 교체 시기를 한 곳에서 관리하는 개인용 차량 관리 웹앱입니다.
 
 - 단일 HTML 파일(`index.html`)로 동작하며, 설치나 빌드가 필요 없습니다.
-- 모든 기록은 사용하는 브라우저의 로컬 저장소(localStorage)에만 저장되고 서버로 전송되지 않습니다.
+- 이메일로 로그인하면 기록이 서버(Supabase)에 저장되어 여러 기기에서 같이 볼 수 있습니다. 브라우저에도 사본을 둬서 오프라인에서도 볼 수 있습니다.
+- 서버 설정을 하지 않으면 예전처럼 브라우저 로컬 저장소(localStorage)에만 저장됩니다.
 - JSON 백업/복원을 지원합니다.
 
 웹에서 열기: https://heejinki.github.io/my-car-care/
+
+## 서버 저장 설정 (Supabase)
+
+1. [supabase.com](https://supabase.com)에서 프로젝트를 만듭니다 (무료 플랜으로 충분).
+2. SQL Editor 에서 [`supabase/schema.sql`](supabase/schema.sql)을 실행합니다. 본인 행만 읽고 쓰도록 RLS가 걸린 테이블 `carlog_states` 하나가 생깁니다.
+3. Authentication > URL Configuration 에서 **Site URL**을 `https://heejinki.github.io/my-car-care/` 로 바꾸고, 로컬에서도 쓰려면 Redirect URLs 에 로컬 주소를 추가합니다.
+4. Project Settings > API 의 **Project URL** 과 **anon public key**를 `index.html` 상단 `window.CARLOG_CONFIG` 에 넣습니다. anon key는 공개용 키라 저장소에 올려도 됩니다 (데이터는 RLS로 보호).
+5. 앱의 설정 > 서버 저장에서 이메일로 로그인합니다. 이 기기 기록이 있고 서버가 비어 있으면 자동으로 올라갑니다. 기존 JSON 백업은 로그인 후 **JSON 불러오기**로 올리면 됩니다.
+6. (선택) 첫 로그인 후 Authentication > Providers > Email 에서 새 가입을 막아 두면 본인만 쓸 수 있습니다.
