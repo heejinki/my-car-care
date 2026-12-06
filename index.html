@@ -2457,7 +2457,6 @@ html[data-theme="dark"] .toast{background:#e9eef7;color:#0b1523;}
 
   function openFuelForm(id) {
     var f = id ? findFill(id) : null;
-    var mode = 'auto';
     var date = f ? f.date : todayISO();
     var odo = f ? num(f.odometer) : currentOdo();
     var liters = f ? f.liters : '';
@@ -2466,15 +2465,8 @@ html[data-theme="dark"] .toast{background:#e9eef7;color:#0b1523;}
     var unit = fuelUnit();
 
     var html =
-      '<form class="sheet-form" id="fuelForm" novalidate data-edit="' + (f ? f.id : '') + '" data-mode="auto">' +
+      '<form class="sheet-form" id="fuelForm" novalidate data-edit="' + (f ? f.id : '') + '">' +
       '<div class="sheet-body"><div class="form-grid">' +
-
-      '<div class="field full"><label>입력 방식</label>' +
-      '<div class="segmented" role="group" aria-label="입력 방식">' +
-      '<button type="button" class="on" data-action="mode" data-mode="auto">주행거리 자동 계산</button>' +
-      '<button type="button" data-action="mode" data-mode="manual">주행거리 직접 입력</button>' +
-      '</div>' +
-      '<div class="hint">자동은 계기판 누적거리를, 직접은 이번에 달린 거리를 적어요.</div></div>' +
 
       '<div class="field"><label for="f_date">' + (state.car.fuel === 'electric' ? '충전일' : '주유일') + '</label>' +
       '<input class="input" id="f_date" name="date" type="date" value="' + esc(date) + '" max="' + todayISO() + '">' +
@@ -2484,13 +2476,10 @@ html[data-theme="dark"] .toast{background:#e9eef7;color:#0b1523;}
       '<div class="affix"><input class="input" id="f_liters" name="liters" type="number" inputmode="decimal" min="0" step="0.01" placeholder="42.5" value="' + (liters === '' ? '' : esc(String(liters))) + '"><span class="suffix">' + unit + '</span></div>' +
       '<div class="errmsg">' + volumeLabel() + '을 입력해 주세요</div></div>' +
 
-      '<div class="field" id="odoField"><label for="f_odo">누적 주행거리</label>' +
+      '<div class="field" id="odoField"><label for="f_odo">계기판 누적 주행거리</label>' +
       '<div class="affix"><input class="input" id="f_odo" name="odometer" type="number" inputmode="numeric" min="0" step="1" placeholder="183310" value="' + (odo ? esc(String(Math.round(odo))) : '') + '"><span class="suffix">km</span></div>' +
-      '<div class="errmsg">주행거리를 입력해 주세요</div></div>' +
-
-      '<div class="field" id="distField" hidden><label for="f_dist">주행거리</label>' +
-      '<div class="affix"><input class="input" id="f_dist" name="distance" type="number" inputmode="numeric" min="0" step="1" placeholder="620"><span class="suffix">km</span></div>' +
-      '<div class="errmsg">주행거리를 입력해 주세요</div></div>' +
+      '<div class="errmsg">누적 주행거리를 입력해 주세요</div>' +
+      '<div class="hint">계기판에 표시된 총 누적 거리를 입력해 주세요. 이전 기록과의 차이로 주행거리와 연비를 자동 계산해요.</div></div>' +
 
       '<div class="field"><label for="f_cost">금액</label>' +
       '<div class="affix"><input class="input" id="f_cost" name="cost" type="number" inputmode="numeric" min="0" step="100" placeholder="69000" value="' + (cost === '' ? '' : esc(String(Math.round(num(cost))))) + '"><span class="suffix">원</span></div>' +
@@ -2512,47 +2501,15 @@ html[data-theme="dark"] .toast{background:#e9eef7;color:#0b1523;}
     recalcFuel();
   }
 
-  function setFuelMode(mode) {
-    var form = $('#fuelForm');
-    if (!form) return;
-    form.setAttribute('data-mode', mode);
-    $$('#fuelForm [data-action="mode"]').forEach(function (b) {
-      b.classList.toggle('on', b.getAttribute('data-mode') === mode);
-    });
-    var odoField = $('#odoField'), distField = $('#distField');
-    if (odoField) odoField.hidden = mode === 'manual';
-    if (distField) distField.hidden = mode !== 'manual';
-    if (mode === 'manual') {
-      var prev = prevFill(form.getAttribute('data-edit') || '', null);
-      var base = prev ? num(prev.odometer) : num(state.car.odometer);
-      var d = $('#f_dist');
-      if (d && !d.value) d.value = '';
-      if (d) d.setAttribute('placeholder', '예: 620');
-      var o = $('#f_odo');
-      if (o) o.value = base ? String(Math.round(base)) : '';
-    }
-    recalcFuel();
-  }
-
   function recalcFuel() {
     var form = $('#fuelForm');
     if (!form) return;
-    var mode = form.getAttribute('data-mode') === 'manual' ? 'manual' : 'auto';
     var editId = form.getAttribute('data-edit') || '';
-    var liters = num(form.liters.value);
-    var cost = num(form.cost.value);
-    var dist = 0, prev = null, odo = 0;
-
-    if (mode === 'manual') {
-      dist = num(form.distance.value);
-      prev = prevFill(editId, null);
-      var base = prev ? num(prev.odometer) : num(state.car.odometer);
-      odo = dist > 0 ? base + dist : base;
-    } else {
-      odo = num(form.odometer.value);
-      prev = odo > 0 ? prevFill(editId, odo) : null;
-      dist = prev && odo > num(prev.odometer) ? odo - num(prev.odometer) : 0;
-    }
+    var liters = num(form.elements.liters.value);
+    var cost = num(form.elements.cost.value);
+    var odo = num(form.elements.odometer.value);
+    var prev = odo > 0 ? prevFill(editId, odo) : null;
+    var dist = prev ? odo - num(prev.odometer) : 0;
 
     var kmpl = dist > 0 && liters > 0 ? dist / liters : 0;
     var price = liters > 0 ? cost / liters : 0;
@@ -2572,28 +2529,19 @@ html[data-theme="dark"] .toast{background:#e9eef7;color:#0b1523;}
   function saveFuel(form) {
     clearErrors(form);
     var fd = readForm(form);
-    var mode = form.getAttribute('data-mode') === 'manual' ? 'manual' : 'auto';
     var editId = form.getAttribute('data-edit') || '';
     if (!parseISO(fd.date)) { markError(form.querySelector('[name="date"]'), '날짜를 확인해 주세요'); return; }
     if (num(fd.liters) <= 0) { markError(form.querySelector('[name="liters"]'), volumeLabel() + '을 입력해 주세요'); return; }
 
-    var odo = 0, prev = null;
-    if (mode === 'manual') {
-      var d = num(fd.distance);
-      if (d <= 0) { markError(form.querySelector('[name="distance"]'), '주행거리를 입력해 주세요'); return; }
-      prev = prevFill(editId, null);
-      odo = (prev ? num(prev.odometer) : num(state.car.odometer)) + d;
-    } else {
-      if (str(fd.odometer) === '' || num(fd.odometer) <= 0) {
-        markError(form.querySelector('[name="odometer"]'), '주행거리를 입력해 주세요');
-        return;
-      }
-      odo = num(fd.odometer);
-      var dup = state.fills.filter(function (x) { return x.id !== editId && num(x.odometer) === Math.round(odo); });
-      if (dup.length) {
-        markError(form.querySelector('[name="odometer"]'), '같은 주행거리의 주유 기록이 이미 있어요');
-        return;
-      }
+    if (str(fd.odometer) === '' || num(fd.odometer) <= 0) {
+      markError(form.querySelector('[name="odometer"]'), '누적 주행거리를 입력해 주세요');
+      return;
+    }
+    var odo = num(fd.odometer);
+    var dup = state.fills.filter(function (x) { return x.id !== editId && num(x.odometer) === Math.round(odo); });
+    if (dup.length) {
+      markError(form.querySelector('[name="odometer"]'), '같은 주행거리의 주유 기록이 이미 있어요');
+      return;
     }
 
     var existing = editId ? findFill(editId) : null;
@@ -3009,7 +2957,6 @@ html[data-theme="dark"] .toast{background:#e9eef7;color:#0b1523;}
     if (a === 'del-fuel') { e.preventDefault(); askDeleteFuel(id); return; }
     if (a === 'edit-car') { openCarForm(); return; }
     if (a === 'seg') { pickSeg(el); return; }
-    if (a === 'mode') { setFuelMode(el.getAttribute('data-mode')); return; }
     if (a === 'set-theme') { setTheme(el.getAttribute('data-theme')); return; }
     if (a === 'export') { doExport(); return; }
     if (a === 'copy') { doCopy(); return; }
