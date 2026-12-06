@@ -1396,7 +1396,8 @@ html[data-theme="dark"] .toast{background:#e9eef7;color:#0b1523;}
     return m;
   }
   function currentOdo() {
-    return Math.max(num(state.car.odometer), maxEntryOdo());
+    // 차량 정보에서 직접 정정한 현재 거리를 그대로 사용해요.
+    return num(state.car.odometer);
   }
 
   function lastRecordFor(itemId) {
@@ -2639,7 +2640,7 @@ html[data-theme="dark"] .toast{background:#e9eef7;color:#0b1523;}
       '<div class="field full"><label for="c_odo">현재 누적 주행거리</label>' +
       '<div class="affix"><input class="input" id="c_odo" name="odometer" type="number" inputmode="numeric" min="0" step="1" placeholder="183310" value="' + esc(String(Math.round(currentOdo()))) + '"><span class="suffix">km</span></div>' +
       '<div class="errmsg"></div>' +
-      '<div class="hint">잘못 입력한 주행거리는 낮춰서 수정할 수 있어요. 주유·정비 기록의 최대 거리(' + nf(maxEntryOdo()) + ' km)보다 낮추려면 해당 기록을 먼저 수정하거나 삭제해 주세요.</div></div>' +
+      '<div class="hint">실제 계기판의 누적 주행거리를 입력해 주세요. 기존 기록보다 낮아도 입력한 값으로 저장돼요. 주유·정비 기록의 잘못된 주행거리는 해당 기록에서 별도로 수정해 주세요.</div></div>' +
       '<div class="field full"><div class="form-note">유종을 <b>전기</b>로 고르면 연비 단위가 km/kWh로 바뀌어요.</div></div>' +
       '</div></div>' +
       '<div class="sheet-foot">' +
@@ -2659,10 +2660,6 @@ html[data-theme="dark"] .toast{background:#e9eef7;color:#0b1523;}
     var odo = Number(fd.odometer);
     if (str(fd.odometer) === '' || !Number.isSafeInteger(odo) || odo < 0) {
       markError(odoInput, '0 이상의 정수로 주행거리를 입력해 주세요');
-      return;
-    }
-    if (odo < maxEntryOdo()) {
-      markError(odoInput, '주유·정비 기록의 최대 거리(' + nf(maxEntryOdo()) + ' km)보다 작아요. 해당 기록을 먼저 수정하거나 삭제해 주세요');
       return;
     }
     state.car.nickname = nickname;
@@ -3126,6 +3123,8 @@ html[data-theme="dark"] .toast{background:#e9eef7;color:#0b1523;}
   }
 
   function updateOdometer(v, previousOdo) {
+    // 거리 변경 없이 메모 등을 저장할 때는 수동 정정한 값을 덮어쓰지 않아요.
+    if (previousOdo != null && num(v) === num(previousOdo)) return;
     // 기록에서 가져온 현재 거리라면 오입력 정정도 함께 반영해요.
     // 별도로 입력한 더 높은 현재 거리는 유지해요.
     var current = num(state.car.odometer);
