@@ -2433,7 +2433,7 @@ html[data-theme="dark"] .toast{background:#e9eef7;color:#0b1523;}
       state.records.push(rec);
     }
     state.sample = false;
-    updateOdometer(rec.odometer);
+    updateOdometer(rec.odometer, prev ? prev.odometer : null);
     save();
     closeSheet();
     renderAll();
@@ -2611,7 +2611,7 @@ html[data-theme="dark"] .toast{background:#e9eef7;color:#0b1523;}
       state.fills.push(fill);
     }
     state.sample = false;
-    updateOdometer(fill.odometer);
+    updateOdometer(fill.odometer, existing ? existing.odometer : null);
     save();
     closeSheet();
     renderAll();
@@ -3125,8 +3125,15 @@ html[data-theme="dark"] .toast{background:#e9eef7;color:#0b1523;}
     });
   }
 
-  function updateOdometer(v) {
-    if (num(v) > num(state.car.odometer)) state.car.odometer = Math.round(num(v));
+  function updateOdometer(v, previousOdo) {
+    // 기록에서 가져온 현재 거리라면 오입력 정정도 함께 반영해요.
+    // 별도로 입력한 더 높은 현재 거리는 유지해요.
+    var current = num(state.car.odometer);
+    if (previousOdo != null && num(previousOdo) === current) {
+      state.car.odometer = Math.max(Math.round(num(v)), maxEntryOdo());
+    } else if (num(v) > current) {
+      state.car.odometer = Math.round(num(v));
+    }
   }
 
   function onChartHover(e) {
