@@ -902,7 +902,7 @@ html[data-theme="dark"] .toast{background:#e9eef7;color:#0b1523;}
       <div class="confirm-text" id="confirmText"></div>
     </div>
     <div class="sheet-foot">
-      <button class="btn btn-soft" data-action="confirm-cancel">취소</button>
+      <button class="btn btn-soft" id="confirmCancel" data-action="confirm-cancel">취소</button>
       <button class="btn btn-primary" id="confirmOk" data-action="confirm-ok">확인</button>
     </div>
   </div>
@@ -1158,12 +1158,109 @@ html[data-theme="dark"] .toast{background:#e9eef7;color:#0b1523;}
   function isOffline() { return typeof navigator !== 'undefined' && navigator.onLine === false; }
   function setSyncStatus(st) { sync.status = st; refreshSyncUI(); }
 
+  /* ---- 메일 로그인 링크 ----
+     기본 메일 템플릿(지금 쓰는 것): 링크가 Supabase 에서 토큰을 확인한 뒤 #access_token=... 을 붙여 앱으로 보내요.
+       implicit 흐름이라 요청한 브라우저에 저장된 값(PKCE code verifier)이 필요 없고, 어느 브라우저에서 열어도
+       supabase-js 의 detectSessionInUrl 이 로그인시켜요.
+     사용자 지정 템플릿(커스텀 SMTP 를 쓰게 되면): ?token_hash=...&type=email 로 앱에 바로 오고 verifyOtp 로 로그인해요.
+       메일 보안 검사기가 링크를 미리 열어도 JS 를 실행하지 않으니 토큰이 소모되지 않아요. */
+  var AUTH_LINK_TYPES = { email: 1, magiclink: 1, signup: 1 };
+  var AUTH_URL_KEYS = ['token_hash', 'type', 'error', 'error_code', 'error_description'];
+
+  // 로그인 링크로 돌아온 주소면 값을 꺼내고, 일회용 토큰·오류는 주소창과 방문 기록에서 지워요
+  function takeAuthLink() {
+    var q, h;
+    try {
+      q = new URLSearchParams(location.search);
+      h = new URLSearchParams(location.hash.replace(/^#/, ''));
+    } catch (e) { return null; }
+    var tokenHash = q.get('token_hash');
+    var type = q.get('type');
+    var hashErr = h.get('error') || h.get('error_description');
+    var err = q.get('error') || q.get('error_description') || hashErr;
+    // 기본 템플릿 링크가 앱 안 브라우저(카카오톡 등)에서 열렸으면, 세션을 쓰기 전에 붙잡아 두고 어디서 로그인할지 물어봐요
+    var at = h.get('access_token'), rt = h.get('refresh_token');
+    if (!tokenHash && !err && at && rt) {
+      var kind = inAppBrowser();
+      if (!kind || !externalBrowserUrl(kind, location.href)) return null; // 일반 브라우저: supabase-js 가 처리
+      var href = location.href;
+      try { history.replaceState(history.state, '', location.pathname + location.search); } catch (e) {}
+      return { session: { access_token: at, refresh_token: rt }, href: href };
+    }
+    if (!tokenHash && !err) return null;
+    var original = location.href;
+    AUTH_URL_KEYS.forEach(function (k) { q.delete(k); });
+    var qs = q.toString();
+    try {
+      history.replaceState(history.state, '', location.pathname + (qs ? '?' + qs : '') + (hashErr ? '' : location.hash));
+    } catch (e) {}
+    if (err) return { error: q.get('error_code') || h.get('error_code') || err };
+    if (!AUTH_LINK_TYPES[type]) return { error: 'invalid_type' };
+    return { tokenHash: tokenHash, type: type, href: original };
+  }
+
+  function authLinkErrorText() {
+    return '로그인 링크가 만료됐거나 이미 사용됐어요. 설정 > 서버 저장에서 새 링크를 받아 주세요.';
+  }
+
+  // 카카오톡·네이버·인스타그램 같은 앱 안 브라우저는 저장소가 Safari·Chrome 과 따로라, 거기서 로그인하면 그 앱 안에서만 로그인돼요
+  function inAppBrowser() {
+    var ua = navigator.userAgent || '';
+    if (/KAKAOTALK/i.test(ua)) return 'kakao';
+    if (/NAVER\(inapp|Instagram|FBAN|FBAV|FB_IAB|\bLine\/|DaumApps|everytimeApp|; wv\)/i.test(ua)) return 'other';
+    return null;
+  }
+
+  function externalBrowserUrl(kind, url) {
+    var ua = navigator.userAgent || '';
+    if (kind === 'kakao') return 'kakaotalk://web/openExternal?url=' + encodeURIComponent(url);
+    if (/Android/i.test(ua)) return 'intent://' + url.replace(/^https?:\/\//, '') + '#Intent;scheme=https;end';
+    if (/iPhone|iPad|iPod/i.test(ua) && /^https:/.test(url)) return 'x-safari-' + url; // iOS 17+
+    return null;
+  }
+
+  function verifyAuthLink(link) {
+    // 저장된 세션을 먼저 다 읽은 뒤에 검증해야 새 세션이 덮이지 않아요
+    sb.auth.getSession().then(function () {
+      if (link.session) return sb.auth.setSession(link.session); // 서버에서 토큰을 다시 확인해요
+      return sb.auth.verifyOtp({ token_hash: link.tokenHash, type: link.type });
+    }).then(function (res) {
+      if (res.error) throw res.error;
+      toast('로그인했어요');
+    }).catch(function () {
+      toast(authLinkErrorText());
+    });
+  }
+
+  function handleAuthLink(link) {
+    if (!link) return;
+    if (link.error) { setTimeout(function () { toast(authLinkErrorText()); }, 300); return; }
+    var kind = inAppBrowser();
+    var ext = kind && externalBrowserUrl(kind, link.href);
+    if (!ext) { verifyAuthLink(link); return; }
+    openConfirm({
+      title: '앱 안의 브라우저에서 열렸어요',
+      text: '여기서 로그인하면 이 앱 안에서만 로그인돼요.<br>평소 쓰는 <b>Safari·Chrome</b>에서 열면 그 브라우저에서 카로그를 계속 쓸 수 있어요.',
+      okLabel: '브라우저에서 열기',
+      cancelLabel: '여기서 로그인',
+      onConfirm: function () { location.href = ext; },
+      onCancel: function () { verifyAuthLink(link); }
+    });
+  }
+
+  // 메일 링크가 돌아올 앱 주소: Supabase Redirect URLs 에 등록한 주소와 맞도록 index.html 은 떼요
+  function appUrl() {
+    return location.origin + location.pathname.replace(/index\.html$/, '');
+  }
+
   function initSync() {
     var cfg = window.CARLOG_CONFIG || {};
     if (!cfg.supabaseUrl || !cfg.supabaseAnonKey || !window.supabase || !window.supabase.createClient) return;
+    var authLink = takeAuthLink();
     try {
       sb = window.supabase.createClient(cfg.supabaseUrl, cfg.supabaseAnonKey, {
-        auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: true, storageKey: 'carlog.auth' }
+        // implicit 고정: PKCE 는 요청한 브라우저에만 있는 code verifier 가 있어야 해서 다른 브라우저에서 링크를 열면 실패해요
+        auth: { flowType: 'implicit', persistSession: true, autoRefreshToken: true, detectSessionInUrl: true, storageKey: 'carlog.auth' }
       });
     } catch (e) { sb = null; return; }
     sync.status = 'signedout';
@@ -1182,6 +1279,7 @@ html[data-theme="dark"] .toast{background:#e9eef7;color:#0b1523;}
       if (prev !== u.id) setTimeout(function () { pullRemote(false); }, 0);
       else refreshSyncUI();
     });
+    handleAuthLink(authLink);
     window.addEventListener('online', function () { if (sync.user) { if (isDirty()) schedulePush(0); else pullRemote(true); } });
     document.addEventListener('visibilitychange', function () {
       if (document.visibilityState === 'visible' && sync.user && !isDirty() && !sync.pushing) pullRemote(true);
@@ -1297,7 +1395,7 @@ html[data-theme="dark"] .toast{background:#e9eef7;color:#0b1523;}
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) { toast('이메일 주소를 확인해 주세요'); return; }
     sync.sending = true;
     refreshSyncUI();
-    sb.auth.signInWithOtp({ email: email, options: { emailRedirectTo: location.origin + location.pathname } }).then(function (res) {
+    sb.auth.signInWithOtp({ email: email, options: { emailRedirectTo: appUrl() } }).then(function (res) {
       sync.sending = false;
       if (res.error) throw res.error;
       sync.linkSentTo = email;
@@ -1344,7 +1442,7 @@ html[data-theme="dark"] .toast{background:#e9eef7;color:#0b1523;}
     } else if (!sync.user) {
       h += '<form id="syncForm" class="set-row" novalidate><span class="set-ico">' + ICON.shield + '</span>' +
         '<div class="set-main"><div class="set-title">이메일로 로그인</div>' +
-        '<div class="set-desc">' + (sync.linkSentTo ? '<b>' + esc(sync.linkSentTo) + '</b> 로 보낸 링크를 이 브라우저에서 열어 주세요.' : '메일로 받은 링크를 누르면 로그인돼요. 기록이 서버에 저장되고 다른 기기에서도 볼 수 있어요.') + '</div>' +
+        '<div class="set-desc">' + (sync.linkSentTo ? '<b>' + esc(sync.linkSentTo) + '</b> 로 보낸 메일의 링크를 누르면 로그인돼요. Safari·Chrome 등 어느 브라우저에서 열어도 돼요.' : '메일로 받은 링크를 누르면 로그인돼요. 기록이 서버에 저장되고 다른 기기에서도 볼 수 있어요.') + '</div>' +
         '<input class="input" type="email" name="email" autocomplete="email" placeholder="you@example.com" style="margin-top:8px" value="' + esc(sync.linkSentTo || '') + '"></div>' +
         '<button class="btn btn-soft btn-sm" type="submit"' + (sync.sending ? ' disabled' : '') + '>' + (sync.sending ? '보내는 중' : (sync.linkSentTo ? '다시 보내기' : '링크 받기')) + '</button></form>';
     } else {
@@ -2269,6 +2367,8 @@ html[data-theme="dark"] .toast{background:#e9eef7;color:#0b1523;}
       ok.className = 'btn ' + (opt.danger ? 'btn-danger solid' : 'btn-primary');
       ok.setAttribute('data-action', 'confirm-ok');
     }
+    var cancel = $('#confirmCancel');
+    if (cancel) cancel.textContent = opt.cancelLabel || '취소';
     var m = $('#confirmModal'), sc = $('#confirmScrim');
     if (!m || !sc) return;
     m.hidden = false; sc.hidden = false;
