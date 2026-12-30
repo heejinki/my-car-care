@@ -1,21 +1,38 @@
 # 카로그 · 내 차 관리 (CarLog)
 
-차량 소모품 교체 내역, 주유·실연비, 다음 교체 시기를 한 곳에서 관리하는 개인용 차량 관리 웹앱입니다.
+차량 소모품 교체 내역, 주유·실연비, 다음 교체 시기를 관리하는 개인용 웹앱입니다.
 
-- 단일 HTML 파일(`index.html`)로 동작하며, 설치나 빌드가 필요 없습니다.
-- 이메일로 로그인하면 기록이 서버(Supabase)에 저장되어 여러 기기에서 같이 볼 수 있습니다. 브라우저에도 사본을 둬서 오프라인에서도 볼 수 있습니다.
-- 서버 설정을 하지 않으면 예전처럼 브라우저 로컬 저장소(localStorage)에만 저장됩니다.
-- JSON 백업/복원을 지원합니다.
+- 이메일 로그인 없이 기존 개인 기록을 불러오고 Supabase에 자동 저장합니다.
+- `kimhijin1@naver.com` 계정의 기존 `carlog_states` 행을 그대로 사용합니다. 데이터를 옮기거나 새 계정을 만들지 않습니다.
+- JSON 백업/복원과 오프라인 사본을 지원합니다.
+- 공개 주소를 아는 누구나 기록을 보고 수정할 수 있습니다. 개인 인증이 필요한 데이터에는 이 모드를 사용하지 마세요.
 
 웹에서 열기: https://heejinki.github.io/my-car-care/
 
-## 서버 저장 설정 (Supabase)
+## 기존 앱을 개인 모드로 전환
 
-1. [supabase.com](https://supabase.com)에서 프로젝트를 만듭니다 (무료 플랜으로 충분).
-2. SQL Editor 에서 [`supabase/schema.sql`](supabase/schema.sql)을 실행합니다. 본인 행만 읽고 쓰도록 RLS가 걸린 테이블 `carlog_states` 하나가 생깁니다.
-3. Authentication > URL Configuration 에서 **Site URL**을 `https://heejinki.github.io/my-car-care/` 로 바꾸고, 로컬에서도 쓰려면 Redirect URLs 에 로컬 주소를 추가합니다.
-4. Project Settings > API 의 **Project URL** 과 **anon public key**를 `index.html` 상단 `window.CARLOG_CONFIG` 에 넣습니다. anon key는 공개용 키라 저장소에 올려도 됩니다 (데이터는 RLS로 보호).
-5. 앱의 설정 > 서버 저장에서 이메일로 로그인합니다. 이 기기 기록이 있고 서버가 비어 있으면 자동으로 올라갑니다. 기존 JSON 백업은 로그인 후 **JSON 불러오기**로 올리면 됩니다.
-6. 여러 사람이 함께 쓸 수 있습니다. 로그인한 계정마다 기록이 따로 저장되고, 다른 사람의 기록은 볼 수 없습니다(RLS). 같은 기기에서 로그아웃하면 그 기기의 기록 사본도 지워집니다.
-   - 혼자만 쓰려면 Authentication > Sign In / Providers > Email 에서 새 가입을 끄면 됩니다.
-   - Supabase 기본 메일 발송은 시간당 몇 통으로 제한됩니다. 사용자가 많아지면 Authentication > Emails > SMTP Settings 에서 Resend 같은 메일 서비스를 연결하세요.
+1. 기존 앱에서 JSON 백업을 내보냅니다. 기존 기기에 서버에 못 올린 변경이 있으면 먼저 동기화하거나 별도로 백업합니다.
+2. 기존 Supabase 프로젝트의 SQL Editor에서 [`supabase/personal-mode.sql`](supabase/personal-mode.sql)을 실행합니다.
+3. SQL 실행이 성공한 다음 이 버전의 `index.html`을 GitHub Pages에 배포합니다.
+4. 로그인하지 않은 새 브라우저에서 기존 차량·정비·주유 기록이 표시되는지 확인합니다.
+
+SQL은 대상 이메일 계정과 기존 데이터가 있는지 검사하고, 없으면 전체 작업을 중단합니다. 기존 데이터를 변경하지 않으며 기존 테이블 RLS도 유지합니다. 공개 RPC 두 개를 통해 지정 계정의 행만 읽고 수정합니다. 클라이언트에 비밀번호나 service-role 키를 넣지 않습니다.
+
+앱은 기존 로그인용 localStorage를 보존하고 별도 개인 모드 캐시를 사용합니다. 첫 서버 조회가 성공하기 전에는 편집을 막아 빈 기기 데이터로 기존 기록을 덮어쓰지 않습니다. 이전 로그인 버전의 미동기화 변경은 자동 업로드하지 않으므로 필요하면 백업 JSON으로 복원하세요.
+
+다른 기기에서 기록이 변경되면 저장을 중단하고 로컬 변경을 보관합니다. 설정에서 JSON을 내보낸 뒤 **서버 기록 불러오기**를 선택할 수 있습니다. 오래된 백업을 불러오면 현재 기록을 대체하므로 복원 전 현재 기록도 백업하세요.
+
+서버 설정이 없는 별도 설치에서는 브라우저 로컬 저장만 사용합니다. 새 Supabase 프로젝트에는 `schema.sql`로 테이블을 만든 뒤 대상 계정과 데이터를 먼저 준비해야 합니다.
+
+## 개인 모드 공개 접근 중단
+
+Supabase SQL Editor에서 다음을 실행하면 로그인 없는 읽기/쓰기가 중단됩니다. 기존 데이터는 그대로 남습니다.
+
+```sql
+revoke execute on function public.carlog_personal_read() from anon, authenticated;
+revoke execute on function public.carlog_personal_write(jsonb, timestamptz) from anon, authenticated;
+```
+
+## 검증
+
+`node --test tests/personal-sync.test.cjs`로 로그인 없는 초기 로딩, 초기 오류 시 쓰기 차단, 저장 실패/충돌 시 로컬 변경 보존 등을 검사합니다. 실제 Supabase SQL 적용 및 GitHub Pages 확인은 별도로 수행해야 합니다.
