@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>카로그 · 내 차 관리</title>
 <script>try{var _s=JSON.parse(localStorage.getItem("carlog.state.v1")||"null");if(_s&&_s.theme==="dark"){document.documentElement.setAttribute("data-theme","dark");}}catch(e){}</script>
-<!-- 서버 저장(Supabase) 설정: supabase/schema.sql 실행 후 프로젝트 URL과 anon(public) key를 넣으세요. 비워 두면 이 기기에만 저장돼요. -->
+<!-- 개인 모드: 기존 프로젝트에서 supabase/personal-mode.sql을 먼저 실행하세요. 주소/키가 없으면 이 기기에만 저장돼요. -->
 <script>window.CARLOG_CONFIG = { supabaseUrl: 'https://raykrhglfuoxxuibtkbi.supabase.co', supabaseAnonKey: 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InJheWtyaGdsZnVveHh1aWJ0a2JpIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTYxMDEwODksImV4cCI6MjExMTY3NzA4OX0.D-yfzQQvTv1O5RZlXsQTEq2TlfdXEpfoqiEl3sNS6sw' };</script>
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script>
 <meta name="description" content="차량 소모품 교체 내역, 주유·실연비, 다음 교체 시기를 한 곳에서 관리하는 개인 차량 관리 앱.">
@@ -990,7 +990,7 @@ html[data-theme="dark"] .toast{background:#e9eef7;color:#0b1523;}
   }
 
   /* ---------------- constants ---------------- */
-  var STORE_KEY = 'carlog.state.v1';
+  var STORE_KEY = 'carlog.personal.state.v1'; // 이전 계정별 캐시는 보존해요
   var APP_VERSION = '1.0';
   var HEART_DAY = 30.4375;
 
@@ -1138,18 +1138,18 @@ html[data-theme="dark"] .toast{background:#e9eef7;color:#0b1523;}
 
   function save() {
     writeLocal();
-    if (sb && sync.user) {
+    if (sb && sync.ready) {
+      sync.editVersion++;
       setDirty(true);
       schedulePush(700);
     }
   }
 
-  /* ---------------- server sync (Supabase) ---------------- */
-  var SYNC_TABLE = 'carlog_states';
-  var SYNC_USER_KEY = 'carlog.sync.user';   // 이 기기 캐시가 어느 계정 것인지
-  var SYNC_DIRTY_KEY = 'carlog.sync.dirty'; // 서버에 아직 못 올린 변경이 있는지
+  /* ---------------- personal server sync (Supabase) ---------------- */
+  var SYNC_DIRTY_KEY = 'carlog.personal.dirty';
+  var SYNC_REVISION_KEY = 'carlog.personal.revision';
   var sb = null;
-  var sync = { user: null, status: 'off', timer: null, pushing: false, warned: false, remoteAt: null, sending: false };
+  var sync = { ready: false, status: 'off', timer: null, pushing: false, pulling: false, warned: false, remoteAt: null, conflict: false, editVersion: 0 };
 
   function lsGet(k) { try { return localStorage.getItem(k); } catch (e) { return null; } }
   function lsSet(k, v) { try { if (v == null) localStorage.removeItem(k); else localStorage.setItem(k, v); } catch (e) {} }
@@ -1160,174 +1160,101 @@ html[data-theme="dark"] .toast{background:#e9eef7;color:#0b1523;}
 
   function initSync() {
     var cfg = window.CARLOG_CONFIG || {};
-    if (!cfg.supabaseUrl || !cfg.supabaseAnonKey || !window.supabase || !window.supabase.createClient) return;
+    if (!cfg.supabaseUrl || !cfg.supabaseAnonKey) { sync.ready = true; return; }
+    if (!window.supabase || !window.supabase.createClient) { setSyncStatus('error'); return; }
     try {
       sb = window.supabase.createClient(cfg.supabaseUrl, cfg.supabaseAnonKey, {
-        auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: true, storageKey: 'carlog.auth' }
+        auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false, storageKey: 'carlog.personal.auth' }
       });
-    } catch (e) { sb = null; return; }
-    sync.status = 'signedout';
-    sb.auth.onAuthStateChange(function (event, session) {
-      var u = (session && session.user) || null;
-      var prev = sync.user ? sync.user.id : null;
-      sync.user = u;
-      if (!u) {
-        sync.remoteAt = null;
-        // 다른 사람이 이 기기를 쓸 수 있으니, 로그아웃되면 이전 계정 기록을 화면·캐시에서 지워요
-        if (lsGet(SYNC_USER_KEY) && (prev || !isDirty())) clearLocalData();
-        setSyncStatus('signedout');
-        return;
-      }
-      // supabase 호출은 콜백 밖에서 해야 교착이 안 생겨요
-      if (prev !== u.id) setTimeout(function () { pullRemote(false); }, 0);
-      else refreshSyncUI();
-    });
-    window.addEventListener('online', function () { if (sync.user) { if (isDirty()) schedulePush(0); else pullRemote(true); } });
+    } catch (e) { setSyncStatus('error'); return; }
+    // 로그인 세션이나 다른 계정 캐시를 사용하지 않아요.
+    sync.remoteAt = load() ? lsGet(SYNC_REVISION_KEY) : null;
+    pullRemote(false);
+    window.addEventListener('online', function () { pullRemote(true); });
     document.addEventListener('visibilitychange', function () {
-      if (document.visibilityState === 'visible' && sync.user && !isDirty() && !sync.pushing) pullRemote(true);
+      if (document.visibilityState === 'visible') pullRemote(true);
     });
-  }
-
-  function clearLocalData() {
-    var th = state.theme;
-    state = blankState();
-    state.theme = th;
-    writeLocal();
-    lsSet(SYNC_USER_KEY, null);
-    setDirty(false);
-    applyTheme();
-    renderAll();
   }
 
   function adoptRemote(row) {
     sync.remoteAt = row.updated_at;
     state = normalize(row.data);
     writeLocal();
-    lsSet(SYNC_USER_KEY, sync.user.id);
+    lsSet(SYNC_REVISION_KEY, sync.remoteAt);
     setDirty(false);
+    sync.conflict = false;
+    sync.ready = true;
     applyTheme();
     renderAll();
   }
 
-  function pullRemote(quiet) {
-    if (!sb || !sync.user) return;
-    var uid = sync.user.id;
+  function pullRemote(quiet, discardLocal) {
+    if (!sb || sync.pushing || sync.pulling) return;
+    sync.pulling = true;
     if (!quiet) setSyncStatus('loading');
-    sb.from(SYNC_TABLE).select('data, updated_at').eq('user_id', uid).maybeSingle().then(function (res) {
+    sb.rpc('carlog_personal_read').single().then(function (res) {
       if (res.error) throw res.error;
-      if (!sync.user || sync.user.id !== uid) return;
       var row = res.data;
-      var cacheOwner = lsGet(SYNC_USER_KEY);
-      var ownCache = cacheOwner === uid;
-      // 다른 계정의 기록이 남아 있으면 절대 이 계정으로 올리지 않아요
-      if (cacheOwner && !ownCache) clearLocalData();
-      var localHasData = hasAnyData() && !state.sample;
-
-      // 이 계정으로 수정했지만 아직 못 올린 변경이 있으면 이 기기 기록이 최신
-      if (ownCache && isDirty()) { schedulePush(0); return; }
-
-      if (!row || !row.data) {
-        // 서버가 비어 있음: 이 기기 기록을 올려요
-        if (localHasData) { lsSet(SYNC_USER_KEY, uid); setDirty(true); schedulePush(0); }
-        else { lsSet(SYNC_USER_KEY, uid); setSyncStatus('synced'); }
+      if (!row || !row.data || !row.updated_at) throw new Error('기존 서버 기록이 없어요');
+      sync.pulling = false;
+      sync.ready = true;
+      if (isDirty() && !discardLocal) {
+        if (row.updated_at !== sync.remoteAt) {
+          sync.conflict = true;
+          setSyncStatus('conflict');
+        } else { sync.conflict = false; schedulePush(0); }
         return;
       }
-
-      if (!ownCache && localHasData) {
-        // 처음 로그인한 기기에 다른 기록이 있음: 무엇을 쓸지 물어봐요
-        var rd = row.data || {};
-        var rc = (rd.records || []).length, fc = (rd.fills || []).length;
-        setSyncStatus('synced');
-        openConfirm({
-          title: '서버에 이미 기록이 있어요',
-          text: '서버: 정비 <b>' + rc + '건</b> · 주유 <b>' + fc + '건</b><br>이 기기: 정비 <b>' + state.records.length + '건</b> · 주유 <b>' + state.fills.length + '건</b><br><br>' +
-            '<b>이 기기 기록으로 덮어쓰기</b>를 누르면 서버 기록이 대체돼요. 취소하면 서버 기록을 불러와요.',
-          okLabel: '이 기기 기록으로 덮어쓰기',
-          danger: true,
-          onConfirm: function () { lsSet(SYNC_USER_KEY, uid); setDirty(true); schedulePush(0); },
-          onCancel: function () { adoptRemote(row); setSyncStatus('synced'); toast('서버 기록을 불러왔어요'); }
-        });
-        return;
-      }
-
-      if (row.updated_at !== sync.remoteAt) adoptRemote(row);
+      adoptRemote(row);
       setSyncStatus('synced');
     }).catch(function () {
+      sync.pulling = false;
+      // 이미 불러온 사본이 있을 때만 오프라인 편집을 허용해요.
+      sync.ready = !!sync.remoteAt;
       setSyncStatus(isOffline() ? 'offline' : 'error');
-      if (!quiet) toast('서버에서 기록을 불러오지 못했어요. 이 기기 기록을 보여드릴게요.');
+      if (!quiet) toast('서버 기록을 불러오지 못했어요. 연결과 서버 설정을 확인한 뒤 동기화를 눌러 주세요.');
     });
   }
 
   function schedulePush(ms) {
     clearTimeout(sync.timer);
+    if (!sync.ready || sync.conflict) return;
     setSyncStatus('saving');
     sync.timer = setTimeout(pushRemote, ms);
   }
 
   function pushRemote() {
-    if (!sb || !sync.user) return;
-    if (sync.pushing) return; // 진행 중인 저장이 끝나면 dirty 를 보고 다시 올려요
-    var uid = sync.user.id;
+    if (!sb || !sync.ready || !sync.remoteAt || sync.pushing || sync.conflict || !isDirty()) return;
+    if (sync.pulling) { schedulePush(200); return; }
     sync.pushing = true;
-    setDirty(false);
-    var row = { user_id: uid, data: JSON.parse(serialize()), updated_at: new Date().toISOString() };
-    sb.from(SYNC_TABLE).upsert(row).select('updated_at').single().then(function (res) {
+    var sentVersion = sync.editVersion;
+    sb.rpc('carlog_personal_write', {
+      new_data: JSON.parse(serialize()), expected_updated_at: sync.remoteAt
+    }).single().then(function (res) {
       sync.pushing = false;
       if (res.error) throw res.error;
-      sync.remoteAt = res.data && res.data.updated_at;
-      lsSet(SYNC_USER_KEY, uid);
-      if (isDirty()) { pushRemote(); return; }
+      if (!res.data || !res.data.updated_at) throw new Error('저장 결과가 없어요');
+      sync.remoteAt = res.data.updated_at;
+      lsSet(SYNC_REVISION_KEY, sync.remoteAt);
+      if (sync.editVersion !== sentVersion) { pushRemote(); return; }
+      setDirty(false);
       sync.warned = false;
       setSyncStatus('synced');
-    }).catch(function () {
+    }).catch(function (error) {
       sync.pushing = false;
       setDirty(true);
-      setSyncStatus(isOffline() ? 'offline' : 'error');
+      sync.conflict = error && error.code === 'P0001';
+      setSyncStatus(sync.conflict ? 'conflict' : (isOffline() ? 'offline' : 'error'));
       if (!sync.warned) {
         sync.warned = true;
-        toast('서버에 저장하지 못했어요. 이 기기에 보관해 두고 다시 시도할게요.');
+        toast(sync.conflict ? '다른 기기에서 기록이 바뀌었어요. 설정에서 확인해 주세요.' : '서버에 저장하지 못했어요. 이 기기에 보관해 두고 다시 시도할게요.');
       }
     });
   }
 
-  function sendLoginLink(form) {
-    if (!sb || sync.sending) return;
-    var input = form.querySelector('input[name="email"]');
-    var email = input ? String(input.value || '').trim() : '';
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) { toast('이메일 주소를 확인해 주세요'); return; }
-    sync.sending = true;
-    refreshSyncUI();
-    sb.auth.signInWithOtp({ email: email, options: { emailRedirectTo: location.origin + location.pathname } }).then(function (res) {
-      sync.sending = false;
-      if (res.error) throw res.error;
-      sync.linkSentTo = email;
-      refreshSyncUI();
-      toast('로그인 링크를 보냈어요. 메일함을 확인해 주세요');
-    }).catch(function (e) {
-      sync.sending = false;
-      refreshSyncUI();
-      toast('링크를 보내지 못했어요' + (e && e.message ? ': ' + e.message : ''));
-    });
-  }
-
-  function signOut() {
-    if (!sb) return;
-    var go = function () {
-      closeSheet();
-      sb.auth.signOut().then(function () { toast('로그아웃했어요'); });
-    };
-    if (isDirty()) {
-      openConfirm({
-        title: '아직 서버에 못 올린 변경이 있어요',
-        text: '지금 로그아웃하면 서버에 아직 저장되지 않은 변경은 사라져요. 그래도 로그아웃할까요?',
-        okLabel: '로그아웃', danger: true, onConfirm: go
-      });
-    } else go();
-  }
-
   var SYNC_LABEL = {
     off: '서버 미설정 · 이 기기에만 저장',
-    signedout: '로그인하면 서버에 저장돼요',
+    conflict: '다른 기기 기록과 충돌 · 이 기기 기록을 먼저 JSON으로 백업해 주세요',
     loading: '서버에서 불러오는 중…',
     saving: '서버에 저장 중…',
     synced: '서버에 저장됨',
@@ -1337,24 +1264,19 @@ html[data-theme="dark"] .toast{background:#e9eef7;color:#0b1523;}
 
   function syncBoxHTML() {
     var h = '<div class="set-group" id="syncBox"><div class="set-label">서버 저장</div>';
-    if (!sb) {
+    if (!sb && sync.status === 'error') {
+      h += '<div class="set-row"><div class="set-main"><div class="set-title">서버 연결 실패</div><div class="set-desc">연결을 확인하고 다시 시도해 주세요.</div></div><button class="btn btn-soft btn-sm" data-action="sync-now">다시 시도</button></div>';
+    } else if (!sb) {
       h += '<div class="set-row"><span class="set-ico">' + ICON.shield + '</span>' +
         '<div class="set-main"><div class="set-title">서버 미설정</div>' +
         '<div class="set-desc">index.html 의 CARLOG_CONFIG 에 Supabase 주소와 키를 넣으면 서버에 저장돼요. 지금은 이 브라우저에만 저장돼요.</div></div></div>';
-    } else if (!sync.user) {
-      h += '<form id="syncForm" class="set-row" novalidate><span class="set-ico">' + ICON.shield + '</span>' +
-        '<div class="set-main"><div class="set-title">이메일로 로그인</div>' +
-        '<div class="set-desc">' + (sync.linkSentTo ? '<b>' + esc(sync.linkSentTo) + '</b> 로 보낸 링크를 이 브라우저에서 열어 주세요.' : '메일로 받은 링크를 누르면 로그인돼요. 기록이 서버에 저장되고 다른 기기에서도 볼 수 있어요.') + '</div>' +
-        '<input class="input" type="email" name="email" autocomplete="email" placeholder="you@example.com" style="margin-top:8px" value="' + esc(sync.linkSentTo || '') + '"></div>' +
-        '<button class="btn btn-soft btn-sm" type="submit"' + (sync.sending ? ' disabled' : '') + '>' + (sync.sending ? '보내는 중' : (sync.linkSentTo ? '다시 보내기' : '링크 받기')) + '</button></form>';
     } else {
       h += '<div class="set-row"><span class="set-ico">' + ICON.shield + '</span>' +
-        '<div class="set-main"><div class="set-title">' + esc(sync.user.email || '로그인됨') + '</div>' +
-        '<div class="set-desc" id="syncStatusText">' + esc(SYNC_LABEL[sync.status] || '') + '</div></div>' +
-        '<button class="btn btn-soft btn-sm" data-action="sync-now">동기화</button></div>' +
-        '<div class="set-row"><span class="set-ico">' + ICON.refresh + '</span>' +
-        '<div class="set-main"><div class="set-title">로그아웃</div><div class="set-desc">이 기기에서 내 기록을 지우고 로그아웃해요. 서버 기록은 그대로 남아요.</div></div>' +
-        '<button class="btn btn-soft btn-sm" data-action="sync-logout">로그아웃</button></div>';
+        '<div class="set-main"><div class="set-title">내 기록 자동 저장</div>' +
+        '<div class="set-desc" id="syncStatusText">' + esc(SYNC_LABEL[sync.status] || '') + '</div>' +
+        '<div class="set-desc">로그인 없이 기존 기록을 사용해요. 주소를 아는 사람도 기록을 보고 수정할 수 있어요.</div></div>' +
+        '<button class="btn btn-soft btn-sm" data-action="sync-now">동기화</button></div>';
+      if (sync.conflict) h += '<div class="set-row"><div class="set-main"><div class="set-desc">이 기기 기록은 JSON 내보내기로 보관할 수 있어요. 서버 기록을 불러오면 이 기기의 미저장 변경이 대체돼요.</div></div><button class="btn btn-soft btn-sm" data-action="sync-use-server">서버 기록 불러오기</button></div>';
     }
     return h + '</div>';
   }
@@ -1362,8 +1284,6 @@ html[data-theme="dark"] .toast{background:#e9eef7;color:#0b1523;}
   function refreshSyncUI() {
     var box = document.getElementById('syncBox');
     if (box) {
-      var focused = document.activeElement && box.contains(document.activeElement) && document.activeElement.name === 'email';
-      if (focused) return; // 입력 중에는 다시 그리지 않아요
       box.outerHTML = syncBoxHTML();
     }
     var dot = document.getElementById('syncDot');
@@ -2711,11 +2631,11 @@ html[data-theme="dark"] .toast{background:#e9eef7;color:#0b1523;}
       '<div class="set-group"><div class="set-label">앱 정보</div>' +
       '<div class="set-row"><span class="set-ico">' + ICON.shield + '</span>' +
       '<div class="set-main"><div class="set-title">저장 위치</div>' +
-      '<div class="set-desc">' + (sb ? '로그인하면 서버(Supabase)에 저장되고, 이 브라우저에도 사본을 둬서 오프라인에서도 볼 수 있어요.' : '이 브라우저의 localStorage에만 저장돼요.') + '</div>' +
+      '<div class="set-desc">' + (sb ? '로그인 없이 기존 기록을 불러오고 서버에 자동 저장해요. 이 브라우저에도 사본을 보관해요.' : '이 브라우저의 localStorage에만 저장돼요.') + '</div>' +
       '<div class="set-meta"><span>카로그 v' + APP_VERSION + '</span><span>단일 HTML</span><span>오프라인 동작</span></div></div></div>' +
       '</div>' +
 
-      (sync.user ? '' : '<div class="form-note">로그인하지 않으면 브라우저 데이터를 지우거나 시크릿 모드를 쓸 때 기록이 사라질 수 있어요. 가끔 <b>JSON 내보내기</b>로 백업해 두세요.</div>') +
+      (sb ? '' : '<div class="form-note">서버 저장이 없으면 브라우저 데이터를 지우거나 시크릿 모드를 쓸 때 기록이 사라질 수 있어요. 가끔 <b>JSON 내보내기</b>로 백업해 두세요.</div>') +
 
       '</div>';
     openSheet('설정 · 백업', '', html);
@@ -2953,6 +2873,7 @@ html[data-theme="dark"] .toast{background:#e9eef7;color:#0b1523;}
     var el = t.closest('[data-action]');
     if (!el) return;
     var a = el.getAttribute('data-action');
+    if (!sync.ready && ['sync-now', 'settings', 'export', 'close-modal', 'tab', 'copy'].indexOf(a) === -1) { toast('기존 서버 기록을 먼저 불러와 주세요. 설정에서 동기화를 다시 시도할 수 있어요.'); return; }
     var id = el.getAttribute('data-id') || '';
     var item = el.getAttribute('data-item') || '';
 
@@ -2974,8 +2895,11 @@ html[data-theme="dark"] .toast{background:#e9eef7;color:#0b1523;}
     if (a === 'import') { var fi = $('#importFile'); if (fi) fi.click(); return; }
     if (a === 'sample') { askSample(); return; }
     if (a === 'reset') { askReset(); return; }
-    if (a === 'sync-now') { if (isDirty()) schedulePush(0); else pullRemote(false); return; }
-    if (a === 'sync-logout') { signOut(); return; }
+    if (a === 'sync-now') { if (sb) pullRemote(false); else initSync(); return; }
+    if (a === 'sync-use-server') {
+      openConfirm({ title: '서버 기록을 불러올까요?', text: '이 기기의 미저장 변경이 서버 기록으로 대체돼요. 필요한 기록은 먼저 JSON으로 내보내 주세요.', okLabel: '서버 기록 불러오기', danger: true, onConfirm: function () { pullRemote(false, true); } });
+      return;
+    }
     if (a === 'confirm-ok') { runConfirm(true); return; }
     if (a === 'confirm-cancel') { runConfirm(false); return; }
     if (a === 'filter-rec') { recFilter = item || 'all'; renderRecords(); return; }
@@ -3027,16 +2951,16 @@ html[data-theme="dark"] .toast{background:#e9eef7;color:#0b1523;}
       }
       return;
     }
-    if (t.id === 'importFile') { handleImport(t); return; }
+    if (t.id === 'importFile') { if (sync.ready) handleImport(t); return; }
   }
 
   function onSubmit(e) {
+    if (!sync.ready) { e.preventDefault(); toast('서버 기록을 먼저 불러와 주세요.'); return; }
     var form = e.target;
     if (!form || !form.id) return;
     if (form.id === 'recordForm') { e.preventDefault(); saveRecord(form); }
     else if (form.id === 'fuelForm') { e.preventDefault(); saveFuel(form); }
     else if (form.id === 'carForm') { e.preventDefault(); saveCar(form); }
-    else if (form.id === 'syncForm') { e.preventDefault(); sendLoginLink(form); }
   }
 
   function onKey(e) {
@@ -3202,3 +3126,4 @@ html[data-theme="dark"] .toast{background:#e9eef7;color:#0b1523;}
 </script>
 </body>
 </html>
+
