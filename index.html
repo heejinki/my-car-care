@@ -832,9 +832,29 @@ html[data-theme="dark"] .toast{background:#e9eef7;color:#0b1523;}
   .topbar,.bottomnav,.page-actions,.item-actions,.toast{display:none!important;}
   body{background:#fff;}
 }
+
+body.locked > :not(#gate){display:none!important}
+#gate{display:none}
+body.locked #gate{display:grid;place-items:center;min-height:100svh;padding:24px}
+#unlockForm{width:min(360px,100%);padding:32px 24px 16px;border:1px solid var(--line);border-radius:24px;background:var(--surface);text-align:center;box-shadow:0 16px 60px #19365612}
+#gateTitle{font-size:28px;margin:6px 0 20px}
+#unlockForm label{color:var(--ink-2);font-size:15px}
+#pin{display:block;text-align:center;font-size:24px;letter-spacing:.55em;padding-left:.55em;margin:18px 0 12px;height:54px}
+#unlockForm button{width:100%;height:48px}
+#gateMessage{font-size:13px;color:var(--danger);min-height:24px;margin-top:12px}
 </style>
 </head>
-<body>
+<body class="locked">
+<section id="gate" aria-labelledby="gateTitle">
+  <form id="unlockForm">
+    <div style="color:var(--brand-ink);font-weight:800;letter-spacing:.14em">CAR CARE</div>
+    <h1 id="gateTitle">카로그</h1>
+    <label for="pin">비밀번호 4자리를 입력해 주세요</label>
+    <input class="input" id="pin" type="password" inputmode="numeric" maxlength="4" pattern="[0-9]{4}" autocomplete="off" required autofocus>
+    <button class="btn btn-primary" type="submit">잠금 해제</button>
+    <div id="gateMessage" role="alert"></div>
+  </form>
+</section>
 <a class="skip" href="#main">본문으로 건너뛰기</a>
 
 <header class="topbar">
@@ -1158,16 +1178,21 @@ html[data-theme="dark"] .toast{background:#e9eef7;color:#0b1523;}
   function isOffline() { return typeof navigator !== 'undefined' && navigator.onLine === false; }
   function setSyncStatus(st) { sync.status = st; refreshSyncUI(); }
 
-  function initSync() {
+  var ticket = null;
+  function connect() {
     var cfg = window.CARLOG_CONFIG || {};
-    if (!cfg.supabaseUrl || !cfg.supabaseAnonKey) { sync.ready = true; return; }
+    if (!cfg.supabaseUrl || !cfg.supabaseAnonKey) { return; }
     if (!window.supabase || !window.supabase.createClient) { setSyncStatus('error'); return; }
     try {
       sb = window.supabase.createClient(cfg.supabaseUrl, cfg.supabaseAnonKey, {
         auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false, storageKey: 'carlog.personal.auth' }
       });
     } catch (e) { setSyncStatus('error'); return; }
-    // 로그인 세션이나 다른 계정 캐시를 사용하지 않아요.
+  }
+
+  function initSync() {
+    if (!sb) connect();
+    if (!sb || !ticket) return;
     sync.remoteAt = load() ? lsGet(SYNC_REVISION_KEY) : null;
     pullRemote(false);
     window.addEventListener('online', function () { pullRemote(true); });
@@ -1192,7 +1217,8 @@ html[data-theme="dark"] .toast{background:#e9eef7;color:#0b1523;}
     if (!sb || sync.pushing || sync.pulling) return;
     sync.pulling = true;
     if (!quiet) setSyncStatus('loading');
-    sb.rpc('carlog_personal_read').single().then(function (res) {
+    sb.rpc('carlog_read_locked', { ticket: ticket }).single().then(function (res) {
+      if (res.error && res.error.code === '42501') { location.reload(); return; }
       if (res.error) throw res.error;
       var row = res.data;
       if (!row || !row.data || !row.updated_at) throw new Error('기존 서버 기록이 없어요');
@@ -1228,10 +1254,12 @@ html[data-theme="dark"] .toast{background:#e9eef7;color:#0b1523;}
     if (sync.pulling) { schedulePush(200); return; }
     sync.pushing = true;
     var sentVersion = sync.editVersion;
-    sb.rpc('carlog_personal_write', {
+    sb.rpc('carlog_write_locked', {
+      ticket: ticket,
       new_data: JSON.parse(serialize()), expected_updated_at: sync.remoteAt
     }).single().then(function (res) {
       sync.pushing = false;
+      if (res.error && res.error.code === '42501') { location.reload(); return; }
       if (res.error) throw res.error;
       if (!res.data || !res.data.updated_at) throw new Error('저장 결과가 없어요');
       sync.remoteAt = res.data.updated_at;
@@ -1274,7 +1302,7 @@ html[data-theme="dark"] .toast{background:#e9eef7;color:#0b1523;}
       h += '<div class="set-row"><span class="set-ico">' + ICON.shield + '</span>' +
         '<div class="set-main"><div class="set-title">내 기록 자동 저장</div>' +
         '<div class="set-desc" id="syncStatusText">' + esc(SYNC_LABEL[sync.status] || '') + '</div>' +
-        '<div class="set-desc">로그인 없이 기존 기록을 사용해요. 주소를 아는 사람도 기록을 보고 수정할 수 있어요.</div></div>' +
+        '<div class="set-desc">새로 열거나 새로고침할 때 비밀번호를 확인해요.</div></div>' +
         '<button class="btn btn-soft btn-sm" data-action="sync-now">동기화</button></div>';
       if (sync.conflict) h += '<div class="set-row"><div class="set-main"><div class="set-desc">이 기기 기록은 JSON 내보내기로 보관할 수 있어요. 서버 기록을 불러오면 이 기기의 미저장 변경이 대체돼요.</div></div><button class="btn btn-soft btn-sm" data-action="sync-use-server">서버 기록 불러오기</button></div>';
     }
@@ -2631,7 +2659,7 @@ html[data-theme="dark"] .toast{background:#e9eef7;color:#0b1523;}
       '<div class="set-group"><div class="set-label">앱 정보</div>' +
       '<div class="set-row"><span class="set-ico">' + ICON.shield + '</span>' +
       '<div class="set-main"><div class="set-title">저장 위치</div>' +
-      '<div class="set-desc">' + (sb ? '로그인 없이 기존 기록을 불러오고 서버에 자동 저장해요. 이 브라우저에도 사본을 보관해요.' : '이 브라우저의 localStorage에만 저장돼요.') + '</div>' +
+      '<div class="set-desc">' + (sb ? '잠금을 해제하면 기존 기록을 불러오고 서버에 자동 저장해요. 이 브라우저에도 사본을 보관해요.' : '이 브라우저의 localStorage에만 저장돼요.') + '</div>' +
       '<div class="set-meta"><span>카로그 v' + APP_VERSION + '</span><span>단일 HTML</span><span>오프라인 동작</span></div></div></div>' +
       '</div>' +
 
@@ -3074,6 +3102,41 @@ html[data-theme="dark"] .toast{background:#e9eef7;color:#0b1523;}
     }
   }
 
+  function showGate() {
+    var form = $('#unlockForm'), field = $('#pin'), note = $('#gateMessage');
+    var button = form.querySelector('button');
+    field.value = '';
+    form.addEventListener('submit', async function (event) {
+      event.preventDefault();
+      if (button.disabled || !/^[0-9]{4}$/.test(field.value)) return;
+      button.disabled = true;
+      note.textContent = '확인 중…';
+      try {
+        if (!sb) connect();
+        if (!sb) throw new Error('offline');
+        var request = sb.rpc('carlog_unlock', { pin: field.value });
+        field.value = '';
+        var result = await request;
+        if (result.error || !result.data) throw new Error('offline');
+        if (!result.data.ticket) {
+          note.textContent = result.data.retry > 0 ? result.data.retry + '초 후 다시 시도해 주세요.' : '비밀번호가 맞지 않아요.';
+          field.focus();
+          return;
+        }
+        ticket = result.data.ticket;
+        document.body.classList.remove('locked');
+        boot();
+      } catch (e) {
+        note.textContent = '서버에 연결하지 못했어요. 다시 시도해 주세요.';
+      } finally {
+        field.value = '';
+        button.disabled = false;
+      }
+    });
+    window.addEventListener('pagehide', function () { document.body.classList.add('locked'); });
+    window.addEventListener('pageshow', function (event) { if (event.persisted) location.reload(); });
+  }
+
   function boot() {
     var loaded = load();
     state = loaded || blankState();
@@ -3117,9 +3180,9 @@ html[data-theme="dark"] .toast{background:#e9eef7;color:#0b1523;}
   };
 
   if (document.readyState === 'loading') {
-    document.addEventListener('DOMContentLoaded', boot);
+    document.addEventListener('DOMContentLoaded', showGate);
   } else {
-    boot();
+    showGate();
   }
 })();
 

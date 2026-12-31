@@ -25,7 +25,7 @@ function fixture(initial = {}) {
   for (const script of scripts) new vm.Script(script);
   vm.runInContext(main.replace('  /* test hooks', `
     renderAll = function () {}; applyTheme = function () {}; toast = function () {};
-    window.testSync = { initSync, pullRemote, pushRemote, save, sync, isDirty,
+    ticket = "test-session"; window.testSync = { initSync, pullRemote, pushRemote, save, sync, isDirty,
       loadCache: function () { state = load() || blankState(); },
       getState: function () { return state; },
       edit: function (name) { state.car.model = name; save(); } };
@@ -35,12 +35,13 @@ function fixture(initial = {}) {
   return { api, storage, calls, pending, timers, async respond(data, error = null) { assert.ok(pending.length); pending.shift()({data,error}); await flush(); } };
 }
 const row = (at='2026-12-01T00:00:00+00:00') => ({ data: { car: { model: '기존 자동차' }, records: [{ id:'r1', item:'oil' }], fills: [] }, updated_at: at });
-test('loads existing records anonymously without using old account cache', async () => {
+test('loads existing records after unlock without using old account cache', async () => {
   const f = fixture({ 'carlog.state.v1': JSON.stringify({car:{model:'다른 계정'}}), 'carlog.sync.dirty':'1' });
   f.api.initSync();
   assert.equal(f.api.sync.ready,false);
   assert.equal(f.calls[0].options.auth.persistSession,false);
-  assert.equal(f.calls[1].name,'carlog_personal_read');
+  assert.equal(f.calls[1].args.ticket,'test-session');
+  assert.equal(f.calls[1].name,'carlog_read_locked');
   await f.respond(row());
   assert.equal(f.api.getState().car.model,'기존 자동차');
   assert.equal(f.api.getState().records.length,1);

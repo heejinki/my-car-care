@@ -1,57 +1,56 @@
--- Supabase SQL Editor에서 한 번 실행하세요.
--- 기존 데이터를 복사/이동/삭제하지 않습니다. 지정 계정의 기존 행만 사용합니다.
--- 실행 후 누구나 이 앱의 공개 API로 해당 기록을 읽고 수정할 수 있습니다.
+-- One-time migration from the previous personal mode. Supply a bcrypt verifier privately before running.
 begin;
+do $$ begin if coalesce(current_setting('carlog.pin_verifier',true),'') !~ '^[$]2[aby][$][0-9]{2}[$].{53}$' then raise exception 'Configure carlog.pin_verifier first'; end if; end $$;
+create schema carlog_private;
+revoke all on schema carlog_private from public, anon, authenticated;
+create table carlog_private.lock_settings(singleton boolean primary key check(singleton), verifier text not null, failures integer not null default 0, blocked_until timestamptz);
+insert into carlog_private.lock_settings(singleton,verifier) values (true,current_setting('carlog.pin_verifier'));
+create table carlog_private.sessions(token_hash bytea primary key, expires_at timestamptz not null);
+revoke all on all tables in schema carlog_private from public, anon, authenticated;
+alter table carlog_private.lock_settings enable row level security;
+alter table carlog_private.sessions enable row level security;
+revoke all on function public.carlog_personal_read(),public.carlog_personal_write(jsonb,timestamptz) from public,anon,authenticated;
+alter function public.carlog_personal_read() set schema carlog_private;
+alter function public.carlog_personal_write(jsonb,timestamptz) set schema carlog_private;
 
-do $$
+create function public.carlog_unlock(pin text) returns jsonb language plpgsql security definer set search_path='' as $$
+declare cfg carlog_private.lock_settings%rowtype; ticket text;
 begin
-  if (select count(*) from auth.users where lower(email) = 'kimhijin1@naver.com') <> 1 then
-    raise exception '대상 계정을 정확히 하나 찾을 수 없습니다. 변경을 중단합니다.';
-  end if;
-  if not exists (
-    select 1 from public.carlog_states s join auth.users u on u.id = s.user_id
-    where lower(u.email) = 'kimhijin1@naver.com' and jsonb_typeof(s.data) = 'object'
-  ) then
-    raise exception '대상 계정의 기존 기록이 없습니다. 변경을 중단합니다.';
-  end if;
+ select * into strict cfg from carlog_private.lock_settings where singleton for update;
+ if cfg.blocked_until > clock_timestamp() then
+   return jsonb_build_object('retry',ceil(extract(epoch from cfg.blocked_until-clock_timestamp())));
+ end if;
+ if pin is null or pin !~ '^[0-9]{4}$' or extensions.crypt(pin,cfg.verifier) is distinct from cfg.verifier then
+   update carlog_private.lock_settings set failures=(failures+1)%5,
+     blocked_until=case when failures>=4 then clock_timestamp()+interval '5 minutes' end where singleton;
+   return jsonb_build_object('retry',case when cfg.failures>=4 then 300 else 0 end);
+ end if;
+ update carlog_private.lock_settings set failures=0,blocked_until=null where singleton;
+ delete from carlog_private.sessions where expires_at<=clock_timestamp();
+ ticket:=encode(extensions.gen_random_bytes(32),'hex');
+ insert into carlog_private.sessions values (extensions.digest(ticket,'sha256'),clock_timestamp()+interval '12 hours');
+ return jsonb_build_object('ticket',ticket);
 end $$;
 
-create or replace function public.carlog_personal_read()
-returns table(data jsonb, updated_at timestamptz)
-language sql security definer set search_path = ''
-as $$
-  select s.data, s.updated_at
-  from public.carlog_states s join auth.users u on u.id = s.user_id
-  where lower(u.email) = 'kimhijin1@naver.com';
-$$;
-
-create or replace function public.carlog_personal_write(new_data jsonb, expected_updated_at timestamptz)
-returns table(updated_at timestamptz)
-language plpgsql security definer set search_path = ''
-as $$
+create function carlog_private.require_ticket(ticket text) returns void language plpgsql set search_path='' as $$
 begin
-  if jsonb_typeof(new_data) is distinct from 'object'
-    or jsonb_typeof(new_data->'car') is distinct from 'object'
-    or jsonb_typeof(new_data->'records') is distinct from 'array'
-    or jsonb_typeof(new_data->'fills') is distinct from 'array' then
-    raise exception using errcode = '22023', message = 'Invalid CarLog data';
-  end if;
-  return query
-    update public.carlog_states s
-      set data = new_data, updated_at = greatest(clock_timestamp(), s.updated_at + interval '1 microsecond')
-      from auth.users u
-      where u.id = s.user_id and lower(u.email) = 'kimhijin1@naver.com'
-        and s.updated_at = expected_updated_at
-      returning s.updated_at;
-  if not found then
-    raise exception '기록이 변경되었거나 대상 기록이 없습니다. 먼저 서버 기록을 확인하세요.';
-  end if;
+ if not exists(select 1 from carlog_private.sessions where token_hash=extensions.digest(ticket,'sha256') and expires_at>clock_timestamp()) then
+   raise exception using errcode='42501',message='Locked';
+ end if;
 end $$;
-
--- 테이블의 기존 RLS는 유지합니다. 계정/행을 선택하는 인수도 제공하지 않습니다.
-revoke all on function public.carlog_personal_read() from public;
-revoke all on function public.carlog_personal_write(jsonb, timestamptz) from public;
-grant execute on function public.carlog_personal_read() to anon, authenticated;
-grant execute on function public.carlog_personal_write(jsonb, timestamptz) to anon, authenticated;
-notify pgrst, 'reload schema';
+create function public.carlog_read_locked(ticket text) returns table(data jsonb,updated_at timestamptz)
+language plpgsql security definer set search_path='' as $$
+begin
+ perform carlog_private.require_ticket(ticket);
+ return query select * from carlog_private.carlog_personal_read();
+end $$;
+create function public.carlog_write_locked(ticket text,new_data jsonb,expected_updated_at timestamptz) returns table(updated_at timestamptz)
+language plpgsql security definer set search_path='' as $$
+begin
+ perform carlog_private.require_ticket(ticket);
+ return query select * from carlog_private.carlog_personal_write(new_data,expected_updated_at);
+end $$;
+revoke all on function public.carlog_unlock(text), public.carlog_read_locked(text), public.carlog_write_locked(text,jsonb,timestamptz) from public;
+grant execute on function public.carlog_unlock(text), public.carlog_read_locked(text), public.carlog_write_locked(text,jsonb,timestamptz) to anon,authenticated;
+notify pgrst,'reload schema';
 commit;
